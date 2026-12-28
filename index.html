@@ -67,6 +67,7 @@ body.chiuso #lettore{opacity:0;pointer-events:none}
 }
 @media(max-width:760px) and (max-height:740px){article{top:calc(50% - 8.5rem)} h2{font-size:12.5vw} article p{margin-top:1rem} article p+p{margin-top:.1rem} blockquote{margin-top:1.1rem}}
 @media(max-height:560px) and (min-width:761px){h2{font-size:clamp(2.6rem,17vh,6rem)}}
+#ingresso{will-change:opacity} /* sta su un livello suo: sfumarlo non ridisegna la pagina */
 </style>
 </head>
 <body class="chiuso">
@@ -215,12 +216,31 @@ function errore() {
 // muto e l'audio si accende al primo clic, tocco o tasto in qualunque punto.
 let muto = false;
 function parti() {
-  metti(brano);
+  if (scaldato) { caricatoAlle = Date.now(); if (player.getPlayerState() !== -1) player.seekTo(0, true); player.playVideo(); } // -1: c'e uno spot, il brano deve ancora iniziare
+  else metti(brano);
+  player.unMute();
   setTimeout(() => {
-    if (!suona || [1, 3].includes(player.getPlayerState())) return;
-    muto = true; caricatoAlle = Date.now();
-    player.mute(); player.playVideo();
-  }, 1800);
+    const prima = player.getCurrentTime();
+    setTimeout(() => {
+      // durante la pubblicita lo stato resta -1 ma il tempo scorre: l'audio e gia permesso
+      if (!suona || [1, 3].includes(player.getPlayerState()) || player.getCurrentTime() > prima) return;
+      muto = true; caricatoAlle = Date.now();
+      player.mute(); player.playVideo();
+    }, 600);
+  }, 1200);
+}
+// Il video che parte rallenta tutto per un istante. Lo si fa partire muto dietro la schermata di caricamento e si entra
+// quando i fotogrammi sono regolari, al massimo dopo 5 secondi; entrando, il brano riparte da capo con l'audio
+let scaldato = false;
+async function scalda() {
+  if (!pronto || entrato) return;
+  player.mute(); metti(brano); scaldato = true;
+  const fine = performance.now() + 5000;
+  for (let prima = performance.now(), buoni = 0; !entrato && buoni < 20 && prima < fine;) {
+    await new Promise(requestAnimationFrame);
+    const ora = performance.now(), va = player.getPlayerState() === 1 || player.getCurrentTime() > 0;
+    buoni = va && ora - prima < 45 ? buoni + 1 : 0; prima = ora;
+  }
 }
 function accendi() {
   if (!muto) return;
@@ -260,7 +280,7 @@ const lettorePronto = new Promise(ok => {
   api.src = 'https://www.youtube.com/iframe_api';
   api.onerror = () => { errore(); ok(); };
   document.head.append(api);
-  setTimeout(ok, 8000); // YouTube lento: si entra lo stesso
+  setTimeout(() => setTimeout(ok, 4000), 4000); // YouTube lento: si entra lo stesso. In due tempi: preparare gli sfondi puo bloccare tutto per secondi, e quell'attesa non conta
 });
 
 // ---------- Karaoke ----------
@@ -291,16 +311,15 @@ function canta() {
 }
 
 // ---------- Ingresso ----------
-const LETTURA = 1.3 + $('guida').textContent.trim().length / 21; // secondi per leggere le istruzioni
-const apparsa = performance.now();
 const lume = { v: 0 }; // la luce del bastone di Junko, che si accende entrando
 let passi = 0, conto = 0;
 const caricato = () => { if (++passi === 3) $('ingresso').disabled = false; };
 gsap.ticker.add(function avanzaConto(_, ms) {
   if (entrato) return gsap.ticker.remove(avanzaConto);
-  const meta = Math.min((performance.now() - apparsa) / 1000 / LETTURA, passi / 3, 1) * 100;
-  conto += (meta - conto) * (1 - Math.exp(-ms / 250));
-  if (meta === 100 && conto > 99.5) { conto = 100; gsap.ticker.remove(avanzaConto); gsap.delayedCall(.5, entra); }
+  // nessuna attesa finta: si entra appena caratteri, player, taratura dello sfondo e primo brano sono pronti
+  const meta = passi / 4 * 100;
+  conto += (meta - conto) * (1 - Math.exp(-ms / 80));
+  if (meta === 100 && conto > 99) { conto = 100; gsap.ticker.remove(avanzaConto); return entra(); }
   $('conta').textContent = Math.round(conto);
 });
 Promise.race([Promise.all([document.fonts.load('80px "Kremlin Starets"'), document.fonts.load('600 80px "Funnel Display Variable"')]), new Promise(r => setTimeout(r, 5000))])
@@ -314,6 +333,7 @@ function entra() {
   $('ingresso').blur();
   lenis.start();
   if (pronto) parti();
+  setTimeout(indica, fermo ? 500 : 5000); // chi e ancora fermo sul fondo legge dove andare
   if (fermo) { lume.v = 1; $('ingresso').remove(); return; }
   $('ingresso').style.pointerEvents = 'none';
   // prima il buio, poi una luce sola
@@ -338,7 +358,7 @@ float grana(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453)-.5
 `;
 // Primo passaggio: una sola colonna d'acqua, v = quota (0 abisso, 4 superficie)
 const FS = COMUNE + `
-uniform vec2 r,m,dr; uniform float t,v,ac,co,em; uniform vec4 al[16]; uniform vec3 ti[16]; // al = altre luci: posto, arrivo, grandezza
+uniform vec2 r,m,dr; uniform float t,v,ac,co,em; uniform vec4 al[7]; uniform vec3 ti[7]; // al = altre luci: posto, arrivo, grandezza
 const mat2 G=mat2(.8,.6,-.6,.8);
 const vec3 LUCE=vec3(.62,1.,.90); // la luce di Junko
 mat2 gira(float a){float c=cos(a),s=sin(a);return mat2(c,s,-s,c);}
@@ -477,7 +497,7 @@ void main(){
   }
   // detriti che cadono in basso, plancton che sale in alto
   float viva=smoothstep(2.4,3.6,d),lungo=1.+co*5.;
-  float n1=neve(P+dr,7.,.35,lungo),n2=neve(G*P*1.+G*dr*.7+3.7,13.,.45,1.+co*3.),n3=neve(P*.9+dr*1.5+9.1,3.2,.62,lungo);
+  float n1=neve(P+dr,7.,.35,lungo),n2=neve(P+dr*.7+3.7,13.,.45,1.+co*3.),n3=neve(P*.9+dr*1.5+9.1,3.2,.62,lungo);
   vec3 pc=mix(vec3(.34,.33,.29),vec3(.45,.95,.85),viva);
   float amb=mix(.045,.09,smoothstep(.4,1.,d))*(1.-.45*smoothstep(1.4,2.,d))+.12*viva;
   col+=pc*(n1+n2*.6+n3*.5)*(amb+luce*1.5+alone*.22)*(1.-em);
@@ -485,7 +505,7 @@ void main(){
   // sul chiaro una luce non si vede sommandola: nel finale diventano perle colorate posate sopra (perla = colore gia pesato, copre = quanto coprono)
   vec3 perla=vec3(0.); float copre=0.;
   // le altre luci: arrivano da lontano e si stringono intorno alla sua
-  if(v>2.35)for(int i=0;i<16;i++){
+  if(v>2.35)for(int i=0;i<7;i++){
     vec4 l=al[i]; if(l.z<.001)continue; vec2 e=p-l.xy; float q=dot(e,e);
     col+=l.z*spento*ti[i]*l.w*(.00042/(q+.00035)+.016*exp(-q*11.));
     if(em>.001&&q<.09)posa(perla,copre,e,.019+.017*l.w,ti[i],t+float(i));
@@ -577,28 +597,38 @@ function preparaSfondo() {
   try { A = programma(FS, ['r', 'm', 'dr', 't', 'v', 'ac', 'co', 'em', 'al', 'ti']); C = programma(FS2, ['r', 'h', 'l', 't', 'v', 'k', 'em', 'B']); }
   catch (e) { return piatto(e.message); }
   gl.useProgram(A.pr);
-  // le altre luci: ognuna con il suo colore di madreperla, la sua distanza e il suo giro
-  const altre = Array.from({ length: 16 }, (_, i) => { const c = k => { const x = Math.sin(i * 12.99 + k * 78.23) * 43758.55; return x - Math.floor(x); }; return { a: c(1), b: c(2), g: .35 + .65 * c(3), y: c(4) }; });
-  gl.uniform3fv(A.ti, altre.flatMap(l => [.2, 1.5, 2.6].map(f => .66 + .34 * Math.cos(f + l.a * 4.5))));
-  // Ognuna vaga per conto suo, con i suoi tempi, e ogni tanto si avvicina a Junko e se ne va. Salendo restano sempre
-  // piu vicine. Una molla diversa per ciascuna: chi e pronta, chi tarda, chi supera il punto e torna.
+  // le altre luci sono i sette compagni: colore dai loro ritratti, posto fisso su schermo largo (pc) e stretto (tel),
+  // in frazioni di mezzo schermo, lontano da titolo e video
+  const altre = [
+    { c: [.30, .62, 1], pc: [.18, .74], tel: [-.30, .84] },      // Aang, i fulmini
+    { c: [.34, .92, .58], pc: [.86, .66], tel: [.42, .90] },     // Kaelith, il mantello verde
+    { c: [.68, .42, 1], pc: [.88, -.04], tel: [.80, .62] },      // Kaimos, il diavoletto
+    { c: [.90, .94, 1], pc: [.52, .30], tel: [.74, .14] },       // O'Donnel, il platino di Bahamut
+    { c: [1, .24, .28], pc: [.26, -.36], tel: [.12, -.14] },     // Alred, la veste rossa
+    { c: [1, .43, .13], pc: [-.28, -.66], tel: [.66, -.28] },    // Endymion, barba e capelli rossi
+    { c: [1, .88, .32], pc: [-.50, .76], tel: [-.42, -.36] },    // Reginald, l'oro
+  ].map(c => ({ ...c, ox: 0, oy: 0, ux: 0, uy: 0 }));
+  gl.uniform3fv(A.ti, altre.flatMap(c => c.c));
+  // Rumore gaussiano e moto browniano smorzato: la velocita cambia a caso ma con inerzia, come una cosa che galleggia
+  const gauss = () => Math.sqrt(-2 * Math.log(1 - Math.random())) * Math.cos(6.2832 * Math.random());
+  const pigro = (vel, dt, inerzia, spinta) => { const e = Math.exp(-dt / inerzia); return vel * e + spinta * Math.sqrt(1 - e * e) * gauss(); };
+  // Ogni luce e legata al suo posto da una molla ed e attratta da quella di Junko con l'inverso del quadrato della
+  // distanza. Da vicino si lascia portare via per un tratto, poi la molla vince e torna. Non si toccano: a .15 si respingono
   let vistaPrima = 0;
   const posti = (dt, m, l, alto) => {
-    const t = tempo, em = emersione.v, scorre = (vista - vistaPrima) * 2.2 * alto; vistaPrima = vista;
+    const em = emersione.v, scorre = (vista - vistaPrima) * 1.2 * alto, h = Math.min(dt, .05), tel = l < alto; vistaPrima = vista;
+    const su = morbido(3.1, 4, vista), stretta = .2 * su + .25 * em, forza = .045 * (1 + .8 * su + em), centro = tel ? [.2, 0] : [.45, .08];
     return altre.flatMap((c, i) => {
-      const arrivo = morbido(2.4 + i * .055, 2.95 + i * .055, vista);
-      if (!arrivo) { c.px = undefined; return [0, 0, 0, 0]; }
-      const f1 = i * 1.7 + c.a * 6, f2 = i * 2.9 + c.b * 6;
-      const casaX = l * (.12 + .86 * Math.sin(t * (.05 + .05 * c.a) + f1 + .6 * Math.sin(t * .13 + f2))), casaY = alto * .88 * Math.sin(t * (.06 + .05 * c.b) + f2 + .5 * Math.cos(t * .11 + f1));
-      const visita = morbido(.45, .95, Math.sin(t * (.10 + .08 * c.y) + f2)), vicina = Math.max(visita * .8, morbido(3.1, 4, vista) * (.55 + .3 * c.a), em);
-      const an = f1 + t * (.09 + .14 * c.b) * (i % 3 ? 1 : -1), ra = .2 + .2 * c.y + .55 * Math.sqrt((i + .5) / 16) * (1 - .2 * em);
-      const X = casaX + (m[0] + Math.cos(an) * ra * Math.min(1, l * .8) - casaX) * vicina, Y = casaY + (m[1] + Math.sin(an) * ra * .85 - casaY) * vicina;
-      if (c.px === undefined) { c.px = X + Math.sign(X - m[0] || 1) * .5; c.py = Y + .3; c.vx = c.vy = 0; } // spuntano dal buio un po' piu in la
-      if (fermo) { c.px = X; c.py = Y; }
-      const k = .35 + 1.1 * c.a, attrito = 1.1 + .9 * c.b, h = Math.min(dt, .05);
-      c.vx += ((X - c.px) * k - c.vx * attrito) * h; c.vy += ((Y - c.py) * k - c.vy * attrito) * h;
-      c.px += c.vx * h; c.py += c.vy * h - scorre * (.25 + .3 * c.g);
-      return [c.px, c.py, arrivo, c.g];
+      const arrivo = morbido(2.4 + i * .07, 2.58 + i * .07, vista);
+      const [ax, ay] = (tel ? c.tel : c.pc).map((q, k) => (q + (centro[k] - q) * stretta) * (k ? alto : l));
+      if (!arrivo || fermo) { c.px = ax; c.py = ay; c.vx = c.vy = 0; return [ax, ay, arrivo, .85]; }
+      // il posto resta quello, la luce ci galleggia intorno di poco
+      c.ux = pigro(c.ux, h, 2.5, .035) - c.ox * .25 * h; c.uy = pigro(c.uy, h, 2.5, .035) - c.oy * .25 * h; c.ox += c.ux * h; c.oy += c.uy * h;
+      const dx = m[0] - c.px, dy = m[1] - c.py, q = dx * dx + dy * dy, d = Math.sqrt(q) + 1e-4;
+      const f = forza / (q + .012) * Math.max(-1, 1 - .0225 / (q + .001)) / d;
+      c.vx += ((ax + c.ox - c.px) * 1.1 + dx * f - c.vx * 1.5) * h; c.vy += ((ay + c.oy - c.py) * 1.1 + dy * f - c.vy * 1.5) * h;
+      c.px += c.vx * h; c.py += c.vy * h - scorre * .3;
+      return [c.px, c.py, arrivo, .85];
     });
   };
   gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
@@ -621,24 +651,37 @@ function preparaSfondo() {
   let bw = 0, bh = 0;
   cv.addEventListener('webglcontextlost', () => { sfondo = piatto('contesto perso'); });
 
-  // dove va la luce se nessuno la muove: in Burial Ground passa piano dietro i coralli
-  const casa = () => {
-    const tel = innerWidth <= 760, giu = 1 - morbido(.25, .8, Math.abs(vista - 1)), va = Math.sin(tempo * .16);
-    const su = tel ? [.45, .62] : [.8, .28], tra = tel ? [.2 + .55 * va, 1.22 - innerHeight / innerWidth] : [.38 + .62 * va, -.34];
-    return su.map((c, i) => c + (tra[i] - c) * giu);
+  // La zona in cui galleggia la luce se non c'e un puntatore: quasi tutto lo schermo; in Burial Ground la fascia dei
+  // coralli, cosi ci passa dietro. Centro e mezza ampiezza, per x e y
+  const zona = () => {
+    const lato = Math.min(innerWidth, innerHeight), l = innerWidth / lato, alto = innerHeight / lato, tel = innerWidth <= 760;
+    const giu = 1 - morbido(.25, .8, Math.abs(vista - 1));
+    const tutto = tel ? [.12, .58, .25 * alto, .58 * alto] : [.2 * l, .68 * l, .2, .6], coralli = tel ? [.2, .55, 1.22 - alto, .1] : [.38, .62, -.34, .12];
+    return tutto.map((c, i) => c + (coralli[i] - c) * giu);
   };
+  const casa = () => { const z = zona(); return [z[0], z[2]]; }, vaga = [0, 0];
   let tempo = 20, mira = null, punta = casa(), pixel = 1.4e6, netto = 3.2e6, lenti = 0, gravi = 0, conta = 0, male = 0, attesa = 1.5;
   let corrente = 0; const deriva = [0, 0];
   addEventListener('pointermove', ev => {
     const l = Math.min(innerWidth, innerHeight);
     mira = [(ev.clientX * 2 - innerWidth) / l, (innerHeight - ev.clientY * 2) / l];
   }, { passive: true });
-  for (const e of ['pointerup', 'pointercancel']) addEventListener(e, ev => { if (ev.pointerType !== 'mouse') mira = null; }); // tolto il dito, la luce torna per la sua strada
-  return dt => {
+  for (const e of ['pointerup', 'pointercancel']) addEventListener(e, ev => { if (ev.pointerType !== 'mouse') mira = null; }); // tolto il dito, la luce torna a galleggiare
+  document.documentElement.addEventListener('pointerleave', () => mira = null); // e cosi se il mouse esce dalla pagina
+  const disegna = dt => {
     const corre = fermo ? 0 : dt;
     tempo += corre;
-    const meta_ = mira || casa();
-    punta = punta.map((v, i) => v + (meta_[i] - v) * Math.min(1, dt * 1.6));
+    if (mira) { punta = punta.map((v, i) => v + (mira[i] - v) * Math.min(1, dt * 1.6)); vaga.fill(0); }
+    else if (fermo) punta = casa();
+    else {
+      const z = zona();
+      punta = punta.map((v, i) => {
+        vaga[i] = pigro(vaga[i], dt, 3, .11);
+        const fuori = v - z[i * 2], bordo = Math.sign(fuori) * Math.max(0, Math.abs(fuori) - z[i * 2 + 1]);
+        if (bordo * vaga[i] > 0) vaga[i] *= Math.exp(-dt * 2); // al margine rallenta e rientra, non rimbalza
+        return v + vaga[i] * dt - bordo * (1 - Math.exp(-dt * .7));
+      });
+    }
     // Amusement Park regge due tappe: prima acqua ferma, dalla meta del brano una corrente che trascina
     const meta = pronto && brano === 2 && player.getDuration?.() > 0 && player.getCurrentTime() / player.getDuration() > .5 ? 1 : 0;
     corrente += (meta * (1 - morbido(.3, .9, Math.abs(vista - 2))) - corrente) * Math.min(1, dt * .5);
@@ -671,9 +714,31 @@ function preparaSfondo() {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     quadro.drawImage(cv, 0, 0);
   };
+  // Durante il caricamento si disegnano le quote piu pesanti e si misura quanto ci mette la scheda video:
+  // la risoluzione dell'acqua si sceglie qui, non con gli scatti dei primi secondi
+  disegna.tara = async () => {
+    const LIMITE = 9, punto = new Uint8Array(4), vera = vista; // millisecondi per fotogramma, con margine sui 16 disponibili
+    const costo = v => {
+      vista = v; const t = performance.now();
+      disegna(0); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, punto); // obbliga ad aspettare la scheda video
+      vista = vera; return performance.now() - t;
+    };
+    lume.v = 1;
+    for (const v of [0, 1, 3, 4]) { costo(v); await new Promise(requestAnimationFrame); } // il primo disegno prepara gli shader e non conta
+    for (let giro = 0; giro < 5; giro++) {
+      let peggio = 0;
+      for (const v of [0, 1, 3, 4]) { peggio = Math.max(peggio, Math.min(costo(v), costo(v))); await new Promise(requestAnimationFrame); }
+      disegna.esito = { ms: +peggio.toFixed(1), pixel: Math.round(pixel) };
+      if (peggio <= LIMITE || pixel <= 2.5e5) break;
+      pixel = Math.max(2.5e5, Math.min(pixel, tela.clientWidth * tela.clientHeight * Math.min(devicePixelRatio, 2) ** 2) * Math.max(.4, LIMITE / peggio * .95));
+    }
+    lume.v = 0;
+  };
+  return disegna;
 }
 let sfondo = preparaSfondo();
-caricato();
+Promise.resolve(sfondo.tara?.()).catch(e => console.warn('Taratura saltata:', e.message)).then(caricato)
+  .then(() => lettorePronto).then(scalda).then(caricato);
 let larghezza = innerWidth, ritardo;
 addEventListener('resize', () => {
   // Sul telefono la barra degli indirizzi cambia l'altezza di continuo: ignorala
