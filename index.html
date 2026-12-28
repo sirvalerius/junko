@@ -358,7 +358,7 @@ float grana(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453)-.5
 `;
 // Primo passaggio: una sola colonna d'acqua, v = quota (0 abisso, 4 superficie)
 const FS = COMUNE + `
-uniform vec2 r,m,dr; uniform float t,v,ac,co,em; uniform vec4 al[7]; uniform vec3 ti[7]; // al = altre luci: posto, arrivo, grandezza
+uniform vec2 r,m,dr; uniform float t,v,ac,co,em; uniform vec4 al[16]; uniform vec3 ti[16]; // al = altre luci: posto, arrivo, grandezza
 const mat2 G=mat2(.8,.6,-.6,.8);
 const vec3 LUCE=vec3(.62,1.,.90); // la luce di Junko
 mat2 gira(float a){float c=cos(a),s=sin(a);return mat2(c,s,-s,c);}
@@ -505,7 +505,7 @@ void main(){
   // sul chiaro una luce non si vede sommandola: nel finale diventano perle colorate posate sopra (perla = colore gia pesato, copre = quanto coprono)
   vec3 perla=vec3(0.); float copre=0.;
   // le altre luci: arrivano da lontano e si stringono intorno alla sua
-  if(v>2.35)for(int i=0;i<7;i++){
+  if(v>2.35)for(int i=0;i<16;i++){
     vec4 l=al[i]; if(l.z<.001)continue; vec2 e=p-l.xy; float q=dot(e,e);
     col+=l.z*spento*ti[i]*l.w*(.00042/(q+.00035)+.016*exp(-q*11.));
     if(em>.001&&q<.09)posa(perla,copre,e,.019+.017*l.w,ti[i],t+float(i));
@@ -607,28 +607,38 @@ function preparaSfondo() {
     { c: [1, .24, .28], pc: [.26, -.36], tel: [.12, -.14] },     // Alred, la veste rossa
     { c: [1, .43, .13], pc: [-.28, -.66], tel: [.66, -.28] },    // Endymion, barba e capelli rossi
     { c: [1, .88, .32], pc: [-.50, .76], tel: [-.42, -.36] },    // Reginald, l'oro
-  ].map(c => ({ ...c, ox: 0, oy: 0, ux: 0, uy: 0 }));
+  ];
+  // verso la superficie se ne aggiungono altre nove, piu piccole e di madreperla
+  while (altre.length < 16) altre.push({});
+  altre.forEach((c, i) => {
+    const h = k => { const x = Math.sin(i * 12.99 + k * 78.23) * 43758.55; return x - Math.floor(x); };
+    Object.assign(c, { a: h(1), b: h(2), y: h(4), g: c.c ? .9 : .35 + .35 * h(3), ox: 0, oy: 0, ux: 0, uy: 0 });
+    c.c ??= [.2, 1.5, 2.6].map(f => .66 + .34 * Math.cos(f + c.a * 4.5));
+  });
   gl.uniform3fv(A.ti, altre.flatMap(c => c.c));
   // Rumore gaussiano e moto browniano smorzato: la velocita cambia a caso ma con inerzia, come una cosa che galleggia
   const gauss = () => Math.sqrt(-2 * Math.log(1 - Math.random())) * Math.cos(6.2832 * Math.random());
   const pigro = (vel, dt, inerzia, spinta) => { const e = Math.exp(-dt / inerzia); return vel * e + spinta * Math.sqrt(1 - e * e) * gauss(); };
   // Ogni luce e legata al suo posto da una molla ed e attratta da quella di Junko con l'inverso del quadrato della
   // distanza. Da vicino si lascia portare via per un tratto, poi la molla vince e torna. Non si toccano: a .15 si respingono
+  // Nell'ultimo brano i posti fissi si sciolgono: tutte girano intorno a Junko e si spostano insieme, ognuna con la sua prontezza
   let vistaPrima = 0;
   const posti = (dt, m, l, alto) => {
     const em = emersione.v, scorre = (vista - vistaPrima) * 1.2 * alto, h = Math.min(dt, .05), tel = l < alto; vistaPrima = vista;
-    const su = morbido(3.1, 4, vista), stretta = .2 * su + .25 * em, forza = .045 * (1 + .8 * su + em), centro = tel ? [.2, 0] : [.45, .08];
+    const su = morbido(3.1, 3.9, vista), misto = (x, y) => x + (y - x) * su;
     return altre.flatMap((c, i) => {
-      const arrivo = morbido(2.4 + i * .07, 2.58 + i * .07, vista);
-      const [ax, ay] = (tel ? c.tel : c.pc).map((q, k) => (q + (centro[k] - q) * stretta) * (k ? alto : l));
-      if (!arrivo || fermo) { c.px = ax; c.py = ay; c.vx = c.vy = 0; return [ax, ay, arrivo, .85]; }
+      const posto = tel ? c.tel : c.pc, arrivo = posto ? morbido(2.4 + i * .07, 2.58 + i * .07, vista) : morbido(3.1 + (i - 7) * .06, 3.4 + (i - 7) * .06, vista);
+      const giro = i * 1.7 + c.a * 6 + tempo * (.09 + .14 * c.b) * (i % 3 ? 1 : -1), ra = .2 + .2 * c.y + .55 * Math.sqrt((i + .5) / 16) * (1 - .2 * em);
+      const gx = m[0] + Math.cos(giro) * ra * Math.min(1, l * .8), gy = m[1] + Math.sin(giro) * ra * .85;
+      const ax = posto ? misto(posto[0] * l, gx) : gx, ay = posto ? misto(posto[1] * alto, gy) : gy;
+      if (!arrivo || fermo) { c.px = ax; c.py = ay; c.vx = c.vy = 0; return [ax, ay, arrivo, c.g]; }
       // il posto resta quello, la luce ci galleggia intorno di poco
       c.ux = pigro(c.ux, h, 2.5, .035) - c.ox * .25 * h; c.uy = pigro(c.uy, h, 2.5, .035) - c.oy * .25 * h; c.ox += c.ux * h; c.oy += c.uy * h;
       const dx = m[0] - c.px, dy = m[1] - c.py, q = dx * dx + dy * dy, d = Math.sqrt(q) + 1e-4;
-      const f = forza / (q + .012) * Math.max(-1, 1 - .0225 / (q + .001)) / d;
-      c.vx += ((ax + c.ox - c.px) * 1.1 + dx * f - c.vx * 1.5) * h; c.vy += ((ay + c.oy - c.py) * 1.1 + dy * f - c.vy * 1.5) * h;
+      const f = .045 * (1 - su) / (q + .012) * Math.max(-1, 1 - .0225 / (q + .001)) / d, molla = misto(1.1, 1.4 + 2.2 * c.a), attrito = misto(1.5, 1.7 + .9 * c.b);
+      c.vx += ((ax + c.ox - c.px) * molla + dx * f - c.vx * attrito) * h; c.vy += ((ay + c.oy - c.py) * molla + dy * f - c.vy * attrito) * h;
       c.px += c.vx * h; c.py += c.vy * h - scorre * .3;
-      return [c.px, c.py, arrivo, .85];
+      return [c.px, c.py, arrivo, c.g];
     });
   };
   gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
